@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 
 	"github.com/google/uuid"
+	"github.com/morales0/chirpy-demo/internal/auth"
 	"github.com/morales0/chirpy-demo/internal/database"
 )
 
@@ -64,12 +65,71 @@ func (cfg *apiConfig) resetHandler(w http.ResponseWriter, req *http.Request) {
 }
 
 /*
+ * Handler for validating a user login
+ */
+func (cfg *apiConfig) loginHandler(w http.ResponseWriter, req *http.Request) {
+	// Read in the email and password
+	type ReqPayload struct {
+		Email    string `json:"email"`
+		Password string `json:"password"`
+	}
+	decoder := json.NewDecoder(req.Body)
+	var payload ReqPayload
+	if err := decoder.Decode(&payload); err != nil {
+		respondWithError(w, "Error fetching user", err, http.StatusInternalServerError)
+		return
+	}
+	email := payload.Email
+	password := payload.Password
+	// Look up user by email
+	user, err := cfg.db.GetUserByEmail(req.Context(), email)
+	if err != nil {
+		respondWithError(w, "Error fetching user", err, http.StatusInternalServerError)
+		return
+	}
+	hashedPassword := user.HashedPassword
+	// Compare the password with the stored hash
+	match, err := auth.CheckPasswordHash(password, hashedPassword)
+	if err != nil {
+		respondWithError(w, "Error checking hash", err, http.StatusInternalServerError)
+		return
+	}
+	// Return a 401 if they don't
+	if !match {
+		respondWithError(w, "Incorrect password", nil, http.StatusUnauthorized)
+		return
+	}
+	// Return a 200 with the user resource excluding the password
+	type RespPayload struct {
+		ID        uuid.UUID `json:"id"`
+		CreatedAt string    `json:"created_at"`
+		UpdatedAt string    `json:"updated_at"`
+		Email     string    `json:"email"`
+	}
+	resp := RespPayload{
+		ID:        user.ID,
+		CreatedAt: user.CreatedAt.String(),
+		UpdatedAt: user.UpdatedAt.String(),
+		Email:     user.Email,
+	}
+	data, err := json.Marshal(resp)
+	if err != nil {
+		respondWithError(w, "Error creating response payload", err, http.StatusInternalServerError)
+	}
+
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	w.Write(data)
+}
+
+/*
  * Handler for createing a user.
  */
 func (cfg *apiConfig) createUserHandler(w http.ResponseWriter, req *http.Request) {
 	// Load the email from the body of the request
 	type ReqPayload struct {
-		Email string `json:"email"`
+		Email    string `json:"email"`
+		Password string `json:"password"`
 	}
 	var reqPayload ReqPayload
 	decoder := json.NewDecoder(req.Body)
@@ -79,9 +139,19 @@ func (cfg *apiConfig) createUserHandler(w http.ResponseWriter, req *http.Request
 		return
 	}
 	email := reqPayload.Email
+	password := reqPayload.Password
+	hashed, err := auth.HashPassword(password)
+	if err != nil {
+		respondWithError(w, "Error hashing password", err, http.StatusInternalServerError)
+		return
+	}
 
 	// Call the CreateUser function
-	newUser, err := cfg.db.CreateUser(req.Context(), email)
+	userParams := database.CreateUserParams{
+		Email:          email,
+		HashedPassword: hashed,
+	}
+	newUser, err := cfg.db.CreateUser(req.Context(), userParams)
 	if err != nil {
 		respondWithError(w, "Error trying to create the user", err, http.StatusInternalServerError)
 		return

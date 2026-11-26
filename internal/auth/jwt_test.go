@@ -79,3 +79,5 @@ func TestWrongSecretRejected(t *testing.T) {
 		return
 	}
 }
+
+//Write a test for getbearertoken

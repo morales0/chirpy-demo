@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"sync/atomic"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/morales0/chirpy-demo/internal/auth"
@@ -17,6 +18,7 @@ type apiConfig struct {
 	fileServerHits atomic.Int32
 	db             *database.Queries
 	platform       string
+	secret         string
 }
 
 /*
@@ -65,13 +67,16 @@ func (cfg *apiConfig) resetHandler(w http.ResponseWriter, req *http.Request) {
 }
 
 /*
- * Handler for validating a user login
+ * Handler for validating a user login.
+ * If expires in seconds is provided, use it, unless it is longer than an hour,
+ * in which case, use the default of 1 hour
  */
 func (cfg *apiConfig) loginHandler(w http.ResponseWriter, req *http.Request) {
 	// Read in the email and password
 	type ReqPayload struct {
-		Email    string `json:"email"`
-		Password string `json:"password"`
+		Email            string `json:"email"`
+		Password         string `json:"password"`
+		ExpiresInSeconds int    `json:"expires_in_seconds"`
 	}
 	decoder := json.NewDecoder(req.Body)
 	var payload ReqPayload
@@ -81,6 +86,19 @@ func (cfg *apiConfig) loginHandler(w http.ResponseWriter, req *http.Request) {
 	}
 	email := payload.Email
 	password := payload.Password
+	expiresInSeconds := payload.ExpiresInSeconds
+	var actualExpiration time.Duration
+
+	if expiresInSeconds <= 0 || expiresInSeconds > 3600 {
+		actualExpiration = time.Duration(time.Second * 3600)
+	} else {
+		parsedDuration, err := time.ParseDuration(fmt.Sprintf("%vs", expiresInSeconds))
+		if err != nil {
+			respondWithError(w, "Error setting expiration", err, http.StatusInternalServerError)
+			return
+		}
+		actualExpiration = parsedDuration
+	}
 	// Look up user by email
 	user, err := cfg.db.GetUserByEmail(req.Context(), email)
 	if err != nil {
@@ -99,22 +117,30 @@ func (cfg *apiConfig) loginHandler(w http.ResponseWriter, req *http.Request) {
 		respondWithError(w, "Incorrect password", nil, http.StatusUnauthorized)
 		return
 	}
+	jwt, err := auth.MakeJWT(user.ID, cfg.secret, actualExpiration)
+	if err != nil {
+		respondWithError(w, "Error creating JWT", err, http.StatusInternalServerError)
+		return
+	}
 	// Return a 200 with the user resource excluding the password
 	type RespPayload struct {
 		ID        uuid.UUID `json:"id"`
 		CreatedAt string    `json:"created_at"`
 		UpdatedAt string    `json:"updated_at"`
 		Email     string    `json:"email"`
+		Token     string    `json:"token"`
 	}
 	resp := RespPayload{
 		ID:        user.ID,
 		CreatedAt: user.CreatedAt.String(),
 		UpdatedAt: user.UpdatedAt.String(),
 		Email:     user.Email,
+		Token:     jwt,
 	}
 	data, err := json.Marshal(resp)
 	if err != nil {
 		respondWithError(w, "Error creating response payload", err, http.StatusInternalServerError)
+		return
 	}
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -173,6 +199,7 @@ func (cfg *apiConfig) createUserHandler(w http.ResponseWriter, req *http.Request
 	data, err := json.Marshal(resp)
 	if err != nil {
 		respondWithError(w, "Error creating response payload", err, http.StatusInternalServerError)
+		return
 	}
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -184,15 +211,26 @@ func (cfg *apiConfig) createUserHandler(w http.ResponseWriter, req *http.Request
  * Handler for creating a chirp
  */
 func (cfg *apiConfig) chirpHandler(w http.ResponseWriter, req *http.Request) {
+	token, err := auth.GetBearerToken(req.Header)
+	if err != nil {
+		respondWithError(w, "No Bearer token found", err, http.StatusUnauthorized)
+		return
+	}
+
+	userId, err := auth.ValidateJWT(token, cfg.secret)
+	if err != nil {
+		respondWithError(w, "Unable to validate token", err, http.StatusUnauthorized)
+		return
+	}
+
 	// Read body and user_id from request
 	type ReqPayload struct {
-		Body   string `json:"body"`
-		UserId string `json:"user_id"`
+		Body string `json:"body"`
 	}
 	var reqPayload ReqPayload
 	decoder := json.NewDecoder(req.Body)
-	err := decoder.Decode(&reqPayload)
-	if err != nil {
+	decodeErr := decoder.Decode(&reqPayload)
+	if decodeErr != nil {
 		respondWithError(w, "Unable to decode payload", err, http.StatusBadRequest)
 		return
 	}
@@ -205,11 +243,6 @@ func (cfg *apiConfig) chirpHandler(w http.ResponseWriter, req *http.Request) {
 	}
 	chirp = censorProfanity(chirp)
 	// If valid, save the chirp in the database
-	userId, err := uuid.Parse(reqPayload.UserId)
-	if err != nil {
-		respondWithError(w, "Invalid user id", err, http.StatusBadRequest)
-		return
-	}
 	params := database.CreateChirpParams{
 		UserID: userId,
 		Body:   chirp,

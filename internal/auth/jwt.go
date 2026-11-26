@@ -1,6 +1,8 @@
 package auth
 
 import (
+	"net/http"
+	"strings"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -42,4 +44,17 @@ func ValidateJWT(tokenString, tokenSecret string) (uuid.UUID, error) {
 	}
 
 	return uuid.UUID{}, nil
+}
+
+// This function will look for the Authorization header and
+// return the TOKEN_STRING if it exists. Strip the Bearer.
+// Return an error if it doesn't exist
+func GetBearerToken(headers http.Header) (string, error) {
+	bearer := headers.Get("Authorization")
+	token, found := strings.CutPrefix(bearer, "Bearer")
+	if !found {
+		return "", http.ErrNoCookie
+	}
+	token = strings.TrimSpace(token)
+	return token, nil
 }

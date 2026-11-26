@@ -28,6 +28,7 @@ func main() {
 	var cfg apiConfig
 	cfg.db = database.New(db)
 	cfg.platform = os.Getenv("PLATFORM")
+	cfg.secret = os.Getenv("SECRET")
 
 	mux := http.NewServeMux()
 

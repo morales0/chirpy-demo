@@ -74,9 +74,8 @@ func (cfg *apiConfig) resetHandler(w http.ResponseWriter, req *http.Request) {
 func (cfg *apiConfig) loginHandler(w http.ResponseWriter, req *http.Request) {
 	// Read in the email and password
 	type ReqPayload struct {
-		Email            string `json:"email"`
-		Password         string `json:"password"`
-		ExpiresInSeconds int    `json:"expires_in_seconds"`
+		Email    string `json:"email"`
+		Password string `json:"password"`
 	}
 	decoder := json.NewDecoder(req.Body)
 	var payload ReqPayload
@@ -86,19 +85,7 @@ func (cfg *apiConfig) loginHandler(w http.ResponseWriter, req *http.Request) {
 	}
 	email := payload.Email
 	password := payload.Password
-	expiresInSeconds := payload.ExpiresInSeconds
-	var actualExpiration time.Duration
 
-	if expiresInSeconds <= 0 || expiresInSeconds > 3600 {
-		actualExpiration = time.Duration(time.Second * 3600)
-	} else {
-		parsedDuration, err := time.ParseDuration(fmt.Sprintf("%vs", expiresInSeconds))
-		if err != nil {
-			respondWithError(w, "Error setting expiration", err, http.StatusInternalServerError)
-			return
-		}
-		actualExpiration = parsedDuration
-	}
 	// Look up user by email
 	user, err := cfg.db.GetUserByEmail(req.Context(), email)
 	if err != nil {
@@ -117,25 +104,37 @@ func (cfg *apiConfig) loginHandler(w http.ResponseWriter, req *http.Request) {
 		respondWithError(w, "Incorrect password", nil, http.StatusUnauthorized)
 		return
 	}
-	jwt, err := auth.MakeJWT(user.ID, cfg.secret, actualExpiration)
+	jwt, err := auth.MakeJWT(user.ID, cfg.secret, time.Hour)
 	if err != nil {
 		respondWithError(w, "Error creating JWT", err, http.StatusInternalServerError)
 		return
 	}
+
+	refreshToken := auth.MakeRefreshToken()
+
+	// Save refresh token in database
+	params := database.SaveNewRefreshTokenParams{
+		Token:     refreshToken,
+		UserID:    user.ID,
+		ExpiresAt: time.Now().Add(time.Hour * 24 * 60),
+	}
+	savedRefreshToken, err := cfg.db.SaveNewRefreshToken(req.Context(), params)
 	// Return a 200 with the user resource excluding the password
 	type RespPayload struct {
-		ID        uuid.UUID `json:"id"`
-		CreatedAt string    `json:"created_at"`
-		UpdatedAt string    `json:"updated_at"`
-		Email     string    `json:"email"`
-		Token     string    `json:"token"`
+		ID           uuid.UUID `json:"id"`
+		CreatedAt    string    `json:"created_at"`
+		UpdatedAt    string    `json:"updated_at"`
+		Email        string    `json:"email"`
+		Token        string    `json:"token"`
+		RefreshToken string    `json:"refresh_token"`
 	}
 	resp := RespPayload{
-		ID:        user.ID,
-		CreatedAt: user.CreatedAt.String(),
-		UpdatedAt: user.UpdatedAt.String(),
-		Email:     user.Email,
-		Token:     jwt,
+		ID:           user.ID,
+		CreatedAt:    user.CreatedAt.String(),
+		UpdatedAt:    user.UpdatedAt.String(),
+		Email:        user.Email,
+		Token:        jwt,
+		RefreshToken: savedRefreshToken.Token,
 	}
 	data, err := json.Marshal(resp)
 	if err != nil {

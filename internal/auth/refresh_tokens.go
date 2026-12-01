@@ -6,8 +6,7 @@ import (
 )
 
 func MakeRefreshToken() string {
-	var b []byte
+	b := make([]byte, 32)
 	rand.Read(b)
-	str := hex.EncodeToString(b)
-	return str
+	return hex.EncodeToString(b)
 }

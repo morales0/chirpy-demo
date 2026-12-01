@@ -7,6 +7,12 @@ import (
 	"strings"
 )
 
+func respondWithJson(w http.ResponseWriter, payload []byte, status int) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	w.Write(payload)
+}
+
 /*
  * Helper function to respond with an error message in JSON format
  */

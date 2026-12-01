@@ -118,7 +118,11 @@ func (cfg *apiConfig) loginHandler(w http.ResponseWriter, req *http.Request) {
 		UserID:    user.ID,
 		ExpiresAt: time.Now().Add(time.Hour * 24 * 60),
 	}
-	savedRefreshToken, err := cfg.db.SaveNewRefreshToken(req.Context(), params)
+
+	if _, err := cfg.db.SaveNewRefreshToken(req.Context(), params); err != nil {
+		respondWithError(w, "Error creating refresh token", err, http.StatusInternalServerError)
+		return
+	}
 	// Return a 200 with the user resource excluding the password
 	type RespPayload struct {
 		ID           uuid.UUID `json:"id"`
@@ -134,7 +138,7 @@ func (cfg *apiConfig) loginHandler(w http.ResponseWriter, req *http.Request) {
 		UpdatedAt:    user.UpdatedAt.String(),
 		Email:        user.Email,
 		Token:        jwt,
-		RefreshToken: savedRefreshToken.Token,
+		RefreshToken: refreshToken,
 	}
 	data, err := json.Marshal(resp)
 	if err != nil {
@@ -346,4 +350,61 @@ func (cfg *apiConfig) getChirpHandler(w http.ResponseWriter, req *http.Request) 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	w.Write(data)
+}
+
+func (cfg *apiConfig) refreshHandler(w http.ResponseWriter, req *http.Request) {
+	// Get bearer header
+	bearer, err := auth.GetBearerToken(req.Header)
+	if err != nil {
+		respondWithError(w, "Did not find authorization bearer token", nil, http.StatusBadRequest)
+		return
+	}
+	// Search the refresh token in the db
+	dbRefreshToken, err := cfg.db.FindRefreshToken(req.Context(), bearer)
+	// Return 401 if it doesn't exist
+	if err != nil {
+		respondWithError(w, "An error occurred searching the token", err, http.StatusInternalServerError)
+		return
+	}
+	// Return 401 if revoked
+	if dbRefreshToken.RevokedAt.Valid {
+		respondWithError(w, "This token was revoked", err, http.StatusUnauthorized)
+		return
+	}
+	// Create a new access token for the user
+	userId := dbRefreshToken.UserID
+	newAccessToken, err := auth.MakeJWT(userId, cfg.secret, time.Hour)
+	if err != nil {
+		respondWithError(w, "An error occurred creating an access token", err, http.StatusInternalServerError)
+		return
+	}
+	// Return the token
+	type ResponsePayload struct {
+		Token string `json:"token"`
+	}
+	payload := ResponsePayload{
+		Token: newAccessToken,
+	}
+	response, err := json.Marshal(payload)
+	if err != nil {
+		respondWithError(w, "An error occurred preparing the access token", err, http.StatusInternalServerError)
+		return
+	}
+	respondWithJson(w, response, http.StatusOK)
+}
+func (cfg *apiConfig) revokeHandler(w http.ResponseWriter, req *http.Request) {
+	// Get bearer header
+	bearer, err := auth.GetBearerToken(req.Header)
+	if err != nil {
+		respondWithError(w, "Did not find authorization bearer token", nil, http.StatusBadRequest)
+		return
+	}
+
+	// Revoke the token
+	if _, err := cfg.db.RevokeRefreshToken(req.Context(), bearer); err != nil {
+		respondWithError(w, "Error revoking the token", err, http.StatusBadRequest)
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
 }
